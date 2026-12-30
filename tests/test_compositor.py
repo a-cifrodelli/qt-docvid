@@ -1,0 +1,107 @@
+"""Offscreen Qt tests for QtCompositor showcase effects (blur, spotlight, highlight, cursor, pills, cards)."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from qt_docvid import qt_compat
+from qt_docvid.compositor import PRESETS, QtCompositor, grab_widget_hidpi
+from qt_docvid.timeline import (
+    BlurRegion,
+    CameraState,
+    CaptionState,
+    ClickRipple,
+    CursorState,
+    FrameState,
+    HighlightRegion,
+    KeystrokeHudState,
+    RectF,
+    SlateCardState,
+    SpeedBadgeState,
+    SpotlightState,
+)
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    if os.name == "nt" and "QT_QPA_FONTDIR" not in os.environ:
+        win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        if win_fonts.is_dir():
+            os.environ["QT_QPA_FONTDIR"] = str(win_fonts)
+    qt_compat.ensure_qt_loaded()
+    app = qt_compat.QtWidgets.QApplication.instance()
+    if app is None:
+        app = qt_compat.QtWidgets.QApplication(["qt-docvid-tests"])
+    return app
+
+
+def test_compositor_effects_render_cleanly_and_alter_output(qapp):
+    QtWidgets = qt_compat.QtWidgets
+
+    win = QtWidgets.QWidget()
+    win.setStyleSheet("background: #1e293b; color: #f8fafc;")
+    lay = QtWidgets.QHBoxLayout(win)
+    left = QtWidgets.QLabel("Protagonist Panel")
+    right = QtWidgets.QLabel("Secondary Noisy Log")
+    lay.addWidget(left)
+    lay.addWidget(right)
+    win.resize(640, 400)
+    win.show()
+    qapp.processEvents()
+
+    ui_img = grab_widget_hidpi(win, capture_scale=2.0)
+    assert ui_img.width() == 1280
+    assert ui_img.height() == 800
+
+    comp = QtCompositor(canvas_size=(960, 540), window_size=(640, 400), preset="showcase_dark")
+    base_state = FrameState(
+        time_ms=0.0,
+        camera=CameraState(320.0, 200.0, 1.0),
+        cursor=CursorState(200.0, 180.0, visible=True),
+    )
+    base_frame = comp.render_frame(ui_img, base_state, ui_version=1)
+    assert base_frame.width() == 960
+    assert base_frame.height() == 540
+    base_bytes = qt_compat.qimage_to_rgba_bytes(base_frame)
+    assert len(base_bytes) == 960 * 540 * 4
+
+    fx_state = FrameState(
+        time_ms=500.0,
+        camera=CameraState(180.0, 200.0, 1.6),
+        cursor=CursorState(
+            160.0,
+            190.0,
+            visible=True,
+            pressed=True,
+            press_scale=0.88,
+            ripples=[ClickRipple(160.0, 190.0, 0.35)],
+        ),
+        blurs=[BlurRegion("b1", RectF(340.0, 20.0, 280.0, 360.0), radius=10.0, alpha=1.0)],
+        highlights=[HighlightRegion("h1", RectF(20.0, 20.0, 280.0, 360.0), color="#38BDF8", alpha=1.0, phase=0.5)],
+        spotlight=SpotlightState(rects=[RectF(20.0, 20.0, 280.0, 360.0)], dim_opacity=0.45),
+        caption=CaptionState("Spotlight on protagonist panel", "bottom", 1.0),
+        keystroke=KeystrokeHudState("Ctrl + Enter", 1.0),
+        speed_badge=SpeedBadgeState("Deploying", 8.4, 1.0, 0.7),
+    )
+    fx_frame = comp.render_frame(ui_img, fx_state, ui_version=1)
+    fx_bytes = qt_compat.qimage_to_rgba_bytes(fx_frame)
+    assert fx_bytes != base_bytes
+
+    card_state = FrameState(
+        time_ms=1000.0,
+        camera=CameraState(320.0, 200.0, 1.0),
+        cursor=CursorState(visible=False),
+        card=SlateCardState("title", "Demo Title", "Subtitle text", "SHOWCASE", alpha=1.0, slide_px=0.0),
+    )
+    card_frame = comp.render_frame(ui_img, card_state, ui_version=1)
+    assert qt_compat.qimage_to_rgba_bytes(card_frame) != base_bytes
+
+    for preset_name in PRESETS:
+        p_comp = QtCompositor(canvas_size=(640, 360), window_size=(640, 400), preset=preset_name)
+        out = p_comp.render_frame(ui_img, base_state, ui_version=2)
+        assert out.width() == 640 and out.height() == 360
+
+    win.close()
