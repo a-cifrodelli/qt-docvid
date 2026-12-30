@@ -9,6 +9,16 @@
 
 Sibling project to [`qt-docshot`](https://github.com/a-cifrodelli/qt-docshot), sharing the same zero-invasion philosophy, declarative scene dialect, and offscreen CI readiness — purpose-built for smooth, non-robotic product showcase videos without manual screen recording or Node/browser stacks.
 
+<p align="center">
+  <img src="docs/assets/videos/full_showcase.gif" alt="qt-docvid programmatic showcase demo" width="96%" />
+</p>
+<p align="center">
+  <sub>
+    Generated 100% programmatically from <a href="examples/demo_showcase.py"><code>examples/demo_showcase.py</code></a> — featuring zero-mutation placeholder masking (real token validated underneath), selective sidebar blur, protagonist spotlight focus, smart fast-forward distillation, <code>QStyledItemDelegate</code> table redaction, and multi-scene crossfade storyboard.
+    · <a href="docs/assets/videos/full_showcase.mp4">Watch full 60 fps MP4</a>
+  </sub>
+</p>
+
 ---
 
 ## Why `qt-docvid`?
