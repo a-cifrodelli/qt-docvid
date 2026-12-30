@@ -145,3 +145,36 @@ def test_item_view_delegate_redaction_and_leak_guardrail_failure(qapp):
 
     engine.restore_all()
     win.close()
+
+
+def test_list_widget_and_tree_widget_redaction_check_leaks(qapp):
+    """Covers QAbstractListModel (private columnCount in PySide6) and hierarchical QTreeWidget."""
+    QtWidgets = qt_compat.QtWidgets
+
+    win = QtWidgets.QWidget()
+    lay = QtWidgets.QHBoxLayout(win)
+    lst = QtWidgets.QListWidget()
+    lst.setObjectName("secret_list")
+    lst.addItem("alice.real@corp.internal")
+    tree = QtWidgets.QTreeWidget()
+    tree.setObjectName("secret_tree")
+    tree.setHeaderLabels(["Node"])
+    root_item = QtWidgets.QTreeWidgetItem(["root"])
+    root_item.addChild(QtWidgets.QTreeWidgetItem(["bob.real@corp.internal"]))
+    tree.addTopLevelItem(root_item)
+    tree.expandAll()
+    lay.addWidget(lst)
+    lay.addWidget(tree)
+    win.resize(400, 180)
+    win.show()
+    qapp.processEvents()
+
+    engine = VisualRedactionEngine()
+    engine.redact_pattern(r"[a-zA-Z0-9._%+-]+@corp\.internal", "user@example.com")
+    engine.forbid_text(["alice.real", "bob.real"])
+    engine.check_leaks(win)
+    assert lst.item(0).text() == "alice.real@corp.internal"
+    assert root_item.child(0).text(0) == "bob.real@corp.internal"
+
+    engine.restore_all()
+    win.close()

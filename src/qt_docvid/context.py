@@ -37,6 +37,7 @@ from qt_docvid.timeline import (
     SpeedBadgeState,
     SpotlightState,
     TimelineTrack,
+    WatermarkState,
 )
 
 
@@ -145,6 +146,7 @@ class VideoContext:
         self._keystroke = KeystrokeHudState()
         self._keystroke_hold_ms: float = 0.0
         self._speed_badge = SpeedBadgeState()
+        self._watermark: WatermarkState | None = None
         self._card: SlateCardState | None = None
         self._ff_session: _FastForwardSession | None = None
 
@@ -152,6 +154,25 @@ class VideoContext:
         """Modulates the scene's active pacing profile on the fly (e.g. 'snappy', 'balanced', 'cinematic')."""
         self.pacing = resolve_pacing(pacing)
         return self.pacing
+
+    def set_watermark(
+        self,
+        image_path: str | Path | None,
+        *,
+        position: str = "bottom_left",
+        height: float = 34.0,
+        opacity: float = 0.68,
+    ) -> None:
+        """Configures (or clears with `None`) a subtle corner brand watermark over the canvas."""
+        if not image_path:
+            self._watermark = None
+            return
+        self._watermark = WatermarkState(
+            image_path=str(Path(image_path).resolve()),
+            position=position,
+            height=float(height),
+            opacity=float(opacity),
+        )
 
     # ------------------------------------------------------------------
     # Mounting, lookup & event loop helpers (qt-docshot dialect)
@@ -267,6 +288,10 @@ class VideoContext:
     # Frame capture & emission pipeline
     # ------------------------------------------------------------------
 
+    def refresh(self) -> Any:
+        """Captures a fresh HiDPI UI snapshot after programmatic widget/layout changes."""
+        return self._grab_ui()
+
     def _grab_ui(self) -> Any:
         root = self._primary_widget
         if root is None:
@@ -338,6 +363,14 @@ class VideoContext:
                 self._speed_badge.alpha,
                 self._speed_badge.phase,
             ),
+            watermark=WatermarkState(
+                self._watermark.image_path,
+                self._watermark.position,
+                self._watermark.height,
+                self._watermark.opacity,
+            )
+            if self._watermark is not None
+            else None,
             card=SlateCardState(
                 kind=self._card.kind,
                 title=self._card.title,
@@ -345,6 +378,12 @@ class VideoContext:
                 badge=self._card.badge,
                 alpha=self._card.alpha,
                 slide_px=self._card.slide_px,
+                logo_path=self._card.logo_path,
+                logo_height=self._card.logo_height,
+                background_image=self._card.background_image,
+                bg_dim=self._card.bg_dim,
+                bg_blur=self._card.bg_blur,
+                bg_zoom=self._card.bg_zoom,
             )
             if self._card is not None
             else None,
@@ -542,7 +581,7 @@ class VideoContext:
         if self._ff_session is not None:
             self.record_for(ms)
             return
-        if self._primary_widget is not None and self._last_ui_image is None:
+        if self._primary_widget is not None:
             self._grab_ui()
         if live_ui:
             self.record_for(ms)
@@ -654,6 +693,8 @@ class VideoContext:
     ) -> None:
         """Smoothly glides the virtual cursor along a curved Bezier path to `target`."""
         widget = self._resolve_widget(target)
+        if self._primary_widget is not None and self._ff_session is None:
+            self._grab_ui()
         rect = self._widget_rect(widget)
         tx = rect.x + rect.w * offset[0]
         ty = rect.y + rect.h * offset[1]
@@ -862,6 +903,8 @@ class VideoContext:
     ) -> None:
         """Smoothly pans and zooms the virtual camera onto `target`."""
         widget = self._resolve_widget(target)
+        if self._primary_widget is not None and self._ff_session is None:
+            self._grab_ui()
         rect = self._widget_rect(widget)
         c0 = (self._camera.center_x, self._camera.center_y, self._camera.zoom)
         c1 = (rect.cx, rect.cy, max(1.0, float(scale)))
@@ -921,6 +964,8 @@ class VideoContext:
     ) -> Generator[None, None, None]:
         """Selectively blurs an ignored/secondary widget for the duration of the `with` block."""
         widget = self._resolve_widget(target)
+        if self._primary_widget is not None and self._ff_session is None:
+            self._grab_ui()
         self._region_seq += 1
         rid = f"blur_{self._region_seq}"
         entry = _ActiveBlur(region_id=rid, widget=widget, radius=float(radius), alpha=0.0)
@@ -954,6 +999,8 @@ class VideoContext:
     ) -> Generator[None, None, None]:
         """Draws a glowing accent outline around `target` for the duration of the `with` block."""
         widget = self._resolve_widget(target)
+        if self._primary_widget is not None and self._ff_session is None:
+            self._grab_ui()
         self._region_seq += 1
         rid = f"hl_{self._region_seq}"
         entry = _ActiveHighlight(region_id=rid, widget=widget, color=color, pulse=bool(pulse), alpha=0.0)
@@ -1021,6 +1068,8 @@ class VideoContext:
         restores everything on exit.
         """
         widget = self._resolve_widget(target)
+        if self._primary_widget is not None and self._ff_session is None:
+            self._grab_ui()
         rect = self._widget_rect(widget)
         eff_ms = self.pacing.scaled_ms(self.pacing.focus_ms) if transition_ms is None else int(transition_ms)
         start_ms = self._time_ms
@@ -1104,12 +1153,31 @@ class VideoContext:
         *,
         subtitle: str = "",
         badge: str = "",
+        logo: str | Path | None = None,
+        logo_height: float = 112.0,
+        background_image: str | Path | None = None,
+        bg_dim: float = 0.58,
+        bg_blur: float = 0.0,
+        ken_burns: float = 0.06,
         duration_ms: int | None = None,
         fade_ms: int = 320,
     ) -> None:
-        """Displays a styled full-canvas intro title slate and fades smoothly into the app."""
+        """Displays a styled full-canvas intro title slate (with optional logo & hero image) and fades in."""
         eff_ms = self.pacing.scaled_ms(self.pacing.card_ms) if duration_ms is None else int(duration_ms)
-        self._play_card("title", title, subtitle=subtitle, badge=badge, duration_ms=eff_ms, fade_ms=fade_ms)
+        self._play_card(
+            "title",
+            title,
+            subtitle=subtitle,
+            badge=badge,
+            logo=logo,
+            logo_height=logo_height,
+            background_image=background_image,
+            bg_dim=bg_dim,
+            bg_blur=bg_blur,
+            ken_burns=ken_burns,
+            duration_ms=eff_ms,
+            fade_ms=fade_ms,
+        )
 
     def outro_card(
         self,
@@ -1117,12 +1185,31 @@ class VideoContext:
         *,
         subtitle: str = "",
         badge: str = "",
+        logo: str | Path | None = None,
+        logo_height: float = 112.0,
+        background_image: str | Path | None = None,
+        bg_dim: float = 0.58,
+        bg_blur: float = 0.0,
+        ken_burns: float = 0.06,
         duration_ms: int | None = None,
         fade_ms: int = 320,
     ) -> None:
-        """Displays a styled full-canvas closing slate."""
+        """Displays a styled full-canvas closing slate (with optional logo & hero image)."""
         eff_ms = self.pacing.scaled_ms(self.pacing.card_ms) if duration_ms is None else int(duration_ms)
-        self._play_card("outro", title, subtitle=subtitle, badge=badge, duration_ms=eff_ms, fade_ms=fade_ms)
+        self._play_card(
+            "outro",
+            title,
+            subtitle=subtitle,
+            badge=badge,
+            logo=logo,
+            logo_height=logo_height,
+            background_image=background_image,
+            bg_dim=bg_dim,
+            bg_blur=bg_blur,
+            ken_burns=ken_burns,
+            duration_ms=eff_ms,
+            fade_ms=fade_ms,
+        )
 
     def _play_card(
         self,
@@ -1131,36 +1218,66 @@ class VideoContext:
         *,
         subtitle: str,
         badge: str,
+        logo: str | Path | None,
+        logo_height: float,
+        background_image: str | Path | None,
+        bg_dim: float,
+        bg_blur: float,
+        ken_burns: float,
         duration_ms: int,
         fade_ms: int,
     ) -> None:
         start_ms = self._time_ms
-        card = SlateCardState(kind=kind, title=title, subtitle=subtitle, badge=badge, alpha=0.0, slide_px=18.0)
+        if self._primary_widget is not None:
+            self._grab_ui()
+        card = SlateCardState(
+            kind=kind,
+            title=title,
+            subtitle=subtitle,
+            badge=badge,
+            alpha=0.0,
+            slide_px=18.0,
+            logo_path=str(Path(logo).resolve()) if logo else "",
+            logo_height=float(logo_height),
+            background_image=str(Path(background_image).resolve()) if background_image else "",
+            bg_dim=float(bg_dim),
+            bg_blur=float(bg_blur),
+            bg_zoom=1.0,
+        )
         self._card = card
 
         in_ms = min(fade_ms, max(120, duration_ms // 3))
         out_ms = min(fade_ms, max(120, duration_ms // 3))
         hold_ms = max(0, duration_ms - in_ms - out_ms)
+        kb = max(0.0, float(ken_burns))
+        total_ms = max(1.0, float(in_ms + hold_ms + out_ms))
+
+        def _kb(elapsed_ms: float) -> float:
+            return 1.0 + kb * min(1.0, max(0.0, elapsed_ms / total_ms))
 
         def _in(u: float) -> None:
             e = ease_out_cubic(u)
             card.alpha = e
             card.slide_px = lerp(18.0, 0.0, e)
+            card.bg_zoom = _kb(u * in_ms)
+
+        def _hold(u: float) -> None:
+            card.bg_zoom = _kb(in_ms + u * hold_ms)
 
         def _out(u: float) -> None:
             e = ease_in_out_cubic(u)
             card.alpha = 1.0 - e
             card.slide_px = lerp(0.0, -10.0, e)
+            card.bg_zoom = _kb(in_ms + hold_ms + u * out_ms)
 
         self._animate(in_ms, _in)
         if hold_ms > 0:
-            self._animate(hold_ms, lambda _u: None)
+            self._animate(hold_ms, _hold)
         if kind == "title":
             self._animate(out_ms, _out)
             self._card = None
         else:
-            # Keep outro slate settled cleanly at end of clip
-            self._animate(out_ms, lambda _u: None)
+            self._animate(out_ms, lambda u: setattr(card, "bg_zoom", _kb(in_ms + hold_ms + u * out_ms)))
             self._card = None
 
         self.track.add_event(

@@ -497,7 +497,8 @@ class VisualRedactionEngine:
             if isinstance(w, QtWidgets.QAbstractItemView):
                 model = w.model()
                 if model is not None:
-                    self._check_model_cells(model, QtCore.QModelIndex(), display_role, label, depth=0)
+                    root_idx = w.rootIndex() if hasattr(w, "rootIndex") else QtCore.QModelIndex()
+                    self._check_model_cells(model, root_idx, display_role, label, depth=0)
 
     def _check_model_cells(
         self,
@@ -514,9 +515,10 @@ class VisualRedactionEngine:
         if depth > max_depth:
             return
         QtCore = qt_compat.QtCore
-        is_flat_model = isinstance(model, (QtCore.QAbstractTableModel, QtCore.QAbstractListModel))
+        is_list_model = isinstance(model, QtCore.QAbstractListModel)
+        is_flat_model = is_list_model or isinstance(model, QtCore.QAbstractTableModel)
         rows = min(int(model.rowCount(parent)), max_rows)
-        cols = min(int(model.columnCount(parent)), max_cols)
+        cols = 1 if is_list_model else min(int(model.columnCount(parent)), max_cols)
         for r in range(rows):
             for c in range(cols):
                 idx = model.index(r, c, parent)

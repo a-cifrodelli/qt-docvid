@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from qt_docvid import qt_compat
@@ -12,6 +13,7 @@ from qt_docvid.timeline import (
     FrameState,
     HighlightRegion,
     SlateCardState,
+    WatermarkState,
 )
 
 
@@ -44,6 +46,13 @@ class VisualPreset:
     card_subtitle_color: str = "#94A3B8"
     card_badge_bg: str = "#0EA5E9"
     card_badge_text: str = "#082F49"
+    backdrop_image: str = ""
+    backdrop_blur: float = 18.0
+    backdrop_dim: float = 0.62
+    watermark_image: str = ""
+    watermark_position: str = "bottom_left"
+    watermark_height: float = 34.0
+    watermark_opacity: float = 0.68
 
 
 PRESETS: dict[str, VisualPreset] = {
@@ -175,9 +184,52 @@ class QtCompositor:
         self.preset = resolve_preset(preset)
 
         self._backdrop_image: Any | None = None
+        # Cache loaded external image assets: (path_str, blur_radius) -> QImage
+        self._asset_cache: dict[tuple[str, float], Any] = {}
         # Cache blurred sub-regions: (ui_version, region_id, rounded_radius) -> QImage
         self._blur_cache: dict[tuple[int, str, float], Any] = {}
         self._last_ui_version: int = -1
+
+    def _load_asset_image(self, image_path: str, *, blur_radius: float = 0.0) -> Any | None:
+        clean = str(image_path or "").strip()
+        if not clean:
+            return None
+        key = (clean, round(max(0.0, float(blur_radius)), 1))
+        if key in self._asset_cache:
+            return self._asset_cache[key]
+
+        p = Path(clean)
+        if not p.is_file():
+            return None
+        img = qt_compat.QtGui.QImage(str(p))
+        if img.isNull():
+            return None
+        fmt_rgba = qt_compat.qt_enum(qt_compat.QtGui.QImage, "Format", "Format_RGBA8888")
+        if img.format() != fmt_rgba:
+            img = img.convertToFormat(fmt_rgba)
+        img.setDevicePixelRatio(1.0)
+        if blur_radius > 0.5:
+            img = _apply_qt_blur(img, blur_radius)
+        self._asset_cache[key] = img
+        return img
+
+    def _draw_cover_image(self, painter: Any, image: Any, *, zoom: float = 1.0, dim: float = 0.0) -> None:
+        """Draws `image` scaled aspect-fill (`cover`) across the canvas with optional Ken Burns zoom & scrim."""
+        QtCore = qt_compat.QtCore
+        iw = max(1.0, float(image.width()))
+        ih = max(1.0, float(image.height()))
+        base_scale = max(self.canvas_w / iw, self.canvas_h / ih) * max(1.0, float(zoom))
+        dw = iw * base_scale
+        dh = ih * base_scale
+        dx = (self.canvas_w - dw) * 0.5
+        dy = (self.canvas_h - dh) * 0.5
+        painter.drawImage(
+            QtCore.QRectF(dx, dy, dw, dh),
+            image,
+            QtCore.QRectF(0.0, 0.0, iw, ih),
+        )
+        if dim > 0.01:
+            painter.fillRect(0, 0, self.canvas_w, self.canvas_h, _qcolor(self.preset.bg_start, dim))
 
     def _ensure_backdrop(self) -> Any:
         if self._backdrop_image is not None:
@@ -213,6 +265,17 @@ class QtCompositor:
             g2.setColorAt(0.0, _qcolor(self.preset.glow_secondary, 0.13))
             g2.setColorAt(1.0, _qcolor(self.preset.glow_secondary, 0.0))
             painter.fillRect(0, 0, self.canvas_w, self.canvas_h, g2)
+
+            # Optional ambient backdrop artwork (blurred + dimmed so foreground UI always pops)
+            if self.preset.backdrop_image:
+                smooth_pix = qt_compat.qt_enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform")
+                painter.setRenderHint(smooth_pix, True)
+                bg_asset = self._load_asset_image(
+                    self.preset.backdrop_image,
+                    blur_radius=self.preset.backdrop_blur,
+                )
+                if bg_asset is not None:
+                    self._draw_cover_image(painter, bg_asset, zoom=1.04, dim=self.preset.backdrop_dim)
         finally:
             painter.end()
 
@@ -329,7 +392,18 @@ class QtCompositor:
                     cy = oy + state.cursor.y * scale
                     self._draw_cursor(painter, cx, cy, state.cursor.press_scale)
 
-            # 4. Floating showcase overlays (Caption, Keystroke HUD, Fast-Forward pill)
+            # 4. Floating showcase overlays (Watermark, Caption, Keystroke HUD, Fast-Forward pill)
+            wm = state.watermark
+            if wm is None and self.preset.watermark_image:
+                wm = WatermarkState(
+                    image_path=self.preset.watermark_image,
+                    position=self.preset.watermark_position,
+                    height=self.preset.watermark_height,
+                    opacity=self.preset.watermark_opacity,
+                )
+            if wm is not None and wm.image_path and wm.opacity > 0.01:
+                self._draw_watermark(painter, wm)
+
             if state.caption.alpha > 0.01 and state.caption.text:
                 self._draw_caption(painter, state.caption.text, state.caption.position, state.caption.alpha)
 
@@ -686,14 +760,65 @@ class QtCompositor:
         doc.drawContents(painter)
         painter.restore()
 
+    def _draw_watermark(self, painter: Any, wm: WatermarkState) -> None:
+        QtCore = qt_compat.QtCore
+        img = self._load_asset_image(wm.image_path)
+        if img is None:
+            return
+        ih = max(1.0, float(img.height()))
+        iw = max(1.0, float(img.width()))
+        target_h = max(16.0, float(wm.height) * (self.canvas_h / 1080.0))
+        target_w = target_h * (iw / ih)
+        margin_x = self.canvas_w * 0.024
+        margin_y = self.canvas_h * 0.028
+
+        pos = wm.position.strip().lower()
+        x = (self.canvas_w - target_w - margin_x) if "right" in pos else margin_x
+        y = (self.canvas_h - target_h - margin_y) if "bottom" in pos else margin_y
+
+        painter.save()
+        painter.setOpacity(max(0.0, min(1.0, wm.opacity)))
+        painter.drawImage(
+            QtCore.QRectF(x, y, target_w, target_h),
+            img,
+            QtCore.QRectF(0.0, 0.0, iw, ih),
+        )
+        painter.restore()
+
     def _draw_slate_card(self, painter: Any, card: SlateCardState) -> None:
         QtCore = qt_compat.QtCore
         QtGui = qt_compat.QtGui
 
         painter.save()
         painter.setOpacity(max(0.0, min(1.0, card.alpha)))
-        # Backdrop veil
-        painter.drawImage(0, 0, self._ensure_backdrop())
+        # Backdrop: custom hero artwork with Ken Burns zoom + scrim, or preset gradient backdrop
+        bg_asset = (
+            self._load_asset_image(card.background_image, blur_radius=card.bg_blur)
+            if card.background_image
+            else None
+        )
+        if bg_asset is not None:
+            self._draw_cover_image(painter, bg_asset, zoom=card.bg_zoom, dim=card.bg_dim)
+            # Subtle radial vignette so centered typography stays ultra-legible
+            vig = QtGui.QRadialGradient(
+                self.canvas_w * 0.5,
+                self.canvas_h * 0.5,
+                max(self.canvas_w, self.canvas_h) * 0.62,
+            )
+            vig.setColorAt(0.0, _qcolor(self.preset.bg_start, 0.10))
+            vig.setColorAt(1.0, _qcolor("#000000", 0.55))
+            painter.fillRect(0, 0, self.canvas_w, self.canvas_h, vig)
+        else:
+            painter.drawImage(0, 0, self._ensure_backdrop())
+
+        logo_img = self._load_asset_image(card.logo_path) if card.logo_path else None
+        logo_h = 0.0
+        logo_w = 0.0
+        logo_gap = 0.0
+        if logo_img is not None:
+            logo_h = max(32.0, float(card.logo_height) * (self.canvas_h / 1080.0))
+            logo_w = logo_h * (max(1.0, float(logo_img.width())) / max(1.0, float(logo_img.height())))
+            logo_gap = 26.0
 
         title_px = max(36, int(round(self.canvas_h * 0.056)))
         sub_px = max(18, int(round(self.canvas_h * 0.024)))
@@ -727,19 +852,29 @@ class QtCompositor:
             f"{sub_html}</div>"
         )
         sz = doc.size()
+        total_h = logo_h + logo_gap + sz.height()
+        top_y = (self.canvas_h - total_h) * 0.5 + card.slide_px
         dx = (self.canvas_w - doc.textWidth()) * 0.5
-        dy = (self.canvas_h - sz.height()) * 0.5 + card.slide_px
+        dy = top_y + logo_h + logo_gap
 
-        # Subtle horizontal accent bar above title
-        no_pen = qt_compat.qt_enum(QtCore.Qt, "PenStyle", "NoPen")
-        painter.setPen(no_pen)
-        bar_w = 88.0
-        painter.setBrush(_qcolor(self.preset.accent_color, 0.9))
-        painter.drawRoundedRect(
-            QtCore.QRectF((self.canvas_w - bar_w) * 0.5, dy - 26.0, bar_w, 4.0),
-            2.0,
-            2.0,
-        )
+        if logo_img is not None:
+            lx = (self.canvas_w - logo_w) * 0.5
+            painter.drawImage(
+                QtCore.QRectF(lx, top_y, logo_w, logo_h),
+                logo_img,
+                QtCore.QRectF(0.0, 0.0, float(logo_img.width()), float(logo_img.height())),
+            )
+        else:
+            # Subtle horizontal accent bar above title when no logo is supplied
+            no_pen = qt_compat.qt_enum(QtCore.Qt, "PenStyle", "NoPen")
+            painter.setPen(no_pen)
+            bar_w = 88.0
+            painter.setBrush(_qcolor(self.preset.accent_color, 0.9))
+            painter.drawRoundedRect(
+                QtCore.QRectF((self.canvas_w - bar_w) * 0.5, dy - 26.0, bar_w, 4.0),
+                2.0,
+                2.0,
+            )
 
         painter.translate(dx, dy)
         doc.drawContents(painter)

@@ -126,8 +126,18 @@ class SpeedBadgeState:
 
 
 @dataclass
+class WatermarkState:
+    """Optional subtle corner brand icon/watermark rendered over the canvas."""
+
+    image_path: str = ""
+    position: str = "bottom_left"  # "top_left" | "top_right" | "bottom_left" | "bottom_right"
+    height: float = 34.0
+    opacity: float = 0.68
+
+
+@dataclass
 class SlateCardState:
-    """Full-canvas intro/outro HTML/CSS title card."""
+    """Full-canvas intro/outro HTML/CSS title card with optional logo, hero image, and Ken Burns zoom."""
 
     kind: str = "title"  # "title" | "outro"
     title: str = ""
@@ -135,6 +145,12 @@ class SlateCardState:
     badge: str = ""
     alpha: float = 0.0
     slide_px: float = 0.0
+    logo_path: str = ""
+    logo_height: float = 112.0
+    background_image: str = ""
+    bg_dim: float = 0.58
+    bg_blur: float = 0.0
+    bg_zoom: float = 1.0
 
 
 @dataclass
@@ -150,6 +166,7 @@ class FrameState:
     caption: CaptionState = field(default_factory=CaptionState)
     keystroke: KeystrokeHudState = field(default_factory=KeystrokeHudState)
     speed_badge: SpeedBadgeState = field(default_factory=SpeedBadgeState)
+    watermark: WatermarkState | None = None
     card: SlateCardState | None = None
 
 

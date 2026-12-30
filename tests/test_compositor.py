@@ -105,3 +105,89 @@ def test_compositor_effects_render_cleanly_and_alter_output(qapp):
         assert out.width() == 640 and out.height() == 360
 
     win.close()
+
+
+def test_compositor_brand_assets_backdrop_logo_ken_burns_and_watermark(qapp, tmp_path):
+    QtGui = qt_compat.QtGui
+    from qt_docvid.compositor import VisualPreset
+    from qt_docvid.timeline import WatermarkState
+
+    # Generate synthetic PNG logo and hero artwork locally in tmp_path
+    fmt_rgba = qt_compat.qt_enum(QtGui.QImage, "Format", "Format_RGBA8888")
+    hero = QtGui.QImage(320, 180, fmt_rgba)
+    hero.fill(QtGui.QColor("#0ea5e9"))
+    hero_path = tmp_path / "hero.png"
+    assert hero.save(str(hero_path), "PNG")
+
+    logo = QtGui.QImage(96, 96, fmt_rgba)
+    logo.fill(QtGui.QColor("#10b981"))
+    logo_path = tmp_path / "logo.png"
+    assert logo.save(str(logo_path), "PNG")
+
+    preset = VisualPreset(
+        name="asset_test",
+        bg_start="#050814",
+        bg_mid="#0c1528",
+        bg_end="#050814",
+        glow_primary="#38bdf8",
+        glow_secondary="#8b5cf6",
+        backdrop_image=str(hero_path),
+        backdrop_blur=8.0,
+        backdrop_dim=0.55,
+        watermark_image=str(logo_path),
+        watermark_position="bottom_left",
+        watermark_height=32.0,
+        watermark_opacity=0.75,
+    )
+    comp = QtCompositor(canvas_size=(640, 360), window_size=(400, 260), preset=preset)
+    ui_dummy = QtGui.QImage(400, 260, fmt_rgba)
+    ui_dummy.fill(QtGui.QColor("#1e293b"))
+
+    st = FrameState(
+        time_ms=0.0,
+        camera=CameraState(200.0, 130.0, 1.0),
+        cursor=CursorState(visible=False),
+        watermark=WatermarkState(str(logo_path), "top_right", 28.0, 0.8),
+    )
+    f_stage = comp.render_frame(ui_dummy, st, ui_version=1)
+    assert f_stage.width() == 640 and f_stage.height() == 360
+
+    card_z1 = FrameState(
+        time_ms=100.0,
+        camera=CameraState(200.0, 130.0, 1.0),
+        cursor=CursorState(visible=False),
+        card=SlateCardState(
+            kind="title",
+            title="Branded Showcase",
+            subtitle="With Logo & Hero Artwork",
+            badge="v0.2",
+            alpha=1.0,
+            logo_path=str(logo_path),
+            logo_height=80.0,
+            background_image=str(hero_path),
+            bg_dim=0.5,
+            bg_zoom=1.0,
+        ),
+    )
+    card_z2 = FrameState(
+        time_ms=900.0,
+        camera=CameraState(200.0, 130.0, 1.0),
+        cursor=CursorState(visible=False),
+        card=SlateCardState(
+            kind="title",
+            title="Branded Showcase",
+            subtitle="With Logo & Hero Artwork",
+            badge="v0.2",
+            alpha=1.0,
+            logo_path=str(logo_path),
+            logo_height=80.0,
+            background_image=str(hero_path),
+            bg_dim=0.5,
+            bg_zoom=1.08,
+        ),
+    )
+    b1 = qt_compat.qimage_to_rgba_bytes(comp.render_frame(ui_dummy, card_z1, ui_version=1))
+    b2 = qt_compat.qimage_to_rgba_bytes(comp.render_frame(ui_dummy, card_z2, ui_version=1))
+    assert len(b1) == 640 * 360 * 4
+    assert len(b2) == 640 * 360 * 4
+    assert b1 != qt_compat.qimage_to_rgba_bytes(f_stage)

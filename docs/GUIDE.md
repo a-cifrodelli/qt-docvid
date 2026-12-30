@@ -35,7 +35,29 @@ register_preset(
         speed_border="#34D399",
         card_badge_bg="#10B981",
         card_badge_text="#022C22",
+        backdrop_image="assets/hero_artwork.jpg",  # Optional ambient stage wallpaper
+        backdrop_blur=18.0,
+        backdrop_dim=0.65,
+        watermark_image="assets/app_icon_transparent.png",
+        watermark_position="bottom_left",
+        watermark_height=34.0,
+        watermark_opacity=0.68,
     )
+)
+```
+
+### Branded Intro/Outro Slates (`logo`, `background_image`, `ken_burns`)
+
+```python
+ctx.title_card(
+    "My Desktop App",
+    subtitle="100% Local · Fast · Deterministic",
+    badge="Live Showcase",
+    logo="assets/app_icon_transparent.png",
+    logo_height=120,
+    background_image="assets/hero_artwork.jpg",
+    bg_dim=0.58,
+    ken_burns=0.06,  # Subtle cinematic zoom over the hero artwork
 )
 ```
 
