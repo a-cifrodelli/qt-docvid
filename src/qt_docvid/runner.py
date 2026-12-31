@@ -24,6 +24,12 @@ from qt_docvid.encoder import (
     stitch_storyboard,
     transcode_webm,
 )
+from qt_docvid.postprocess import (
+    PolishOptions,
+    audit_recording,
+    generate_qc_sheet,
+    polish_video,
+)
 from qt_docvid.registry import DEFAULT_REGISTRY, SceneRegistry, SceneSpec, StoryboardSpec
 
 
@@ -45,6 +51,8 @@ class VideoRecord:
     sha256: str = ""
     track_path: str = ""
     raw_path: str = ""
+    qc_sheet_path: str = ""
+    audit_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -174,6 +182,9 @@ class VideoRunner:
         pacing_override: str | None = None,
         formats_override: Sequence[str] | None = None,
         export_track_override: bool | None = None,
+        postprocess_override: bool | None = None,
+        qc_sheet_override: bool | None = None,
+        audit_override: bool = False,
         include_live: bool = False,
         only_live: bool = False,
         check_only: bool = False,
@@ -182,6 +193,9 @@ class VideoRunner:
         effective_mode = (mode_override or self.config.mode).strip().lower()
         formats = list(formats_override) if formats_override else list(self.config.formats)
         export_track = self.config.export_track if export_track_override is None else bool(export_track_override)
+        do_postprocess = self.config.postprocess if postprocess_override is None else bool(postprocess_override)
+        do_qc_sheet = self.config.qc_sheet if qc_sheet_override is None else bool(qc_sheet_override)
+        do_audit = bool(audit_override) or do_postprocess
 
         if not check_only:
             ensure_ffmpeg(self.config.ffmpeg_path)
@@ -234,6 +248,9 @@ class VideoRunner:
                     preset_override=preset_override,
                     pacing_override=pacing_override,
                     export_track=export_track,
+                    do_postprocess=do_postprocess,
+                    do_qc_sheet=do_qc_sheet,
+                    do_audit=do_audit,
                     check_only=check_only,
                     summary=summary,
                 )
@@ -277,6 +294,9 @@ class VideoRunner:
         preset_override: str | None,
         pacing_override: str | None,
         export_track: bool,
+        do_postprocess: bool,
+        do_qc_sheet: bool,
+        do_audit: bool,
         check_only: bool,
         summary: RunSummary,
     ) -> VideoRecord | None:
@@ -402,7 +422,10 @@ class VideoRunner:
             output_paths: dict[str, str] = {}
             track_path_str = ""
             raw_path_str = ""
+            qc_sheet_path_str = ""
+            audit_warnings: list[str] = []
             digest = ""
+            final_duration_s = round(ctx.frame_count / max(1, fps), 3)
 
             if not check_only:
                 assert encoder is not None
@@ -410,6 +433,52 @@ class VideoRunner:
                 if raw_encoder is not None:
                     raw_encoder.finish()
                     raw_path_str = str(raw_path)
+
+                temp_timeline_path: Path | None = None
+                if export_track:
+                    t_path = mp4_path.with_name(f"{mp4_path.stem}_timeline.json")
+                    ctx.track.write_json(t_path)
+                    track_path_str = str(t_path)
+                elif do_postprocess or do_qc_sheet or do_audit:
+                    temp_timeline_path = tmp_dir / f"{spec.scene_id}_timeline.json"
+                    ctx.track.write_json(temp_timeline_path)
+
+                active_timeline = Path(track_path_str) if track_path_str else temp_timeline_path
+
+                if do_postprocess:
+                    p_opts = PolishOptions(
+                        max_typing_s=self.config.max_typing_s,
+                        trim_dead_air=self.config.trim_dead_air,
+                        max_freeze_s=self.config.max_freeze_s,
+                        qc_sheet=False,
+                        formats=["mp4"],
+                        ffmpeg_path=self.config.ffmpeg_path,
+                    )
+                    p_res = polish_video(
+                        pipe_target,
+                        pipe_target,
+                        timeline_path=active_timeline,
+                        options=p_opts,
+                    )
+                    final_duration_s = round(p_res.polished_duration_s, 3)
+                    audit_warnings = [
+                        f"[{iss.code}] {iss.message}" for iss in p_res.audit_report.issues
+                    ]
+                    if (
+                        track_path_str
+                        and p_res.timeline_path
+                        and Path(p_res.timeline_path) != Path(track_path_str)
+                    ):
+                        shutil.copy2(p_res.timeline_path, track_path_str)
+                elif do_audit:
+                    rep = audit_recording(
+                        pipe_target,
+                        timeline_path=active_timeline,
+                        max_typing_s=self.config.max_typing_s or 9.0,
+                        max_freeze_s=self.config.max_freeze_s,
+                        ffmpeg_path=self.config.ffmpeg_path,
+                    )
+                    audit_warnings = [f"[{iss.code}] {iss.message}" for iss in rep.issues]
 
                 if "mp4" in formats:
                     output_paths["mp4"] = str(mp4_path)
@@ -441,10 +510,15 @@ class VideoRunner:
                     if not digest:
                         digest = _file_sha256(gif_path)
 
-                if export_track:
-                    t_path = mp4_path.with_name(f"{mp4_path.stem}_timeline.json")
-                    ctx.track.write_json(t_path)
-                    track_path_str = str(t_path)
+                if do_qc_sheet:
+                    qc_out = mp4_path.with_name(f"{mp4_path.stem}_qc_sheet.png")
+                    generate_qc_sheet(
+                        pipe_target,
+                        timeline_path=active_timeline,
+                        output_path=qc_out,
+                        ffmpeg_path=self.config.ffmpeg_path,
+                    )
+                    qc_sheet_path_str = str(qc_out)
 
             rec = VideoRecord(
                 item_id=spec.scene_id,
@@ -455,12 +529,14 @@ class VideoRunner:
                 height=canvas_size[1],
                 fps=fps,
                 frames=ctx.frame_count,
-                duration_s=round(ctx.frame_count / max(1, fps), 3),
+                duration_s=final_duration_s,
                 status="checked" if check_only else "recorded",
                 render_time_ms=round((time.perf_counter() - t0) * 1000.0, 1),
                 sha256=digest,
                 track_path=track_path_str,
                 raw_path=raw_path_str,
+                qc_sheet_path=qc_sheet_path_str,
+                audit_warnings=audit_warnings,
             )
             summary.records.append(rec)
             return rec

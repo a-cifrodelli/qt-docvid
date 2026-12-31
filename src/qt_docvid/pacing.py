@@ -21,6 +21,7 @@ class PacingProfile:
     effect_fade_ms: int = 230
     card_ms: int = 1350
     cursor_arc: float = 0.14
+    max_typing_duration_ms: float | None = 8000.0
 
     def scaled_ms(self, ms: int) -> int:
         return max(0, int(round(float(ms) * max(0.15, float(self.speed_scale)))))
@@ -38,6 +39,7 @@ PACING_PROFILES: dict[str, PacingProfile] = {
         effect_fade_ms=170,
         card_ms=950,
         cursor_arc=0.11,
+        max_typing_duration_ms=5500.0,
     ),
     "balanced": PacingProfile(
         name="balanced",
@@ -50,6 +52,7 @@ PACING_PROFILES: dict[str, PacingProfile] = {
         effect_fade_ms=230,
         card_ms=1350,
         cursor_arc=0.14,
+        max_typing_duration_ms=8000.0,
     ),
     "cinematic": PacingProfile(
         name="cinematic",
@@ -62,6 +65,7 @@ PACING_PROFILES: dict[str, PacingProfile] = {
         effect_fade_ms=300,
         card_ms=1700,
         cursor_arc=0.17,
+        max_typing_duration_ms=11000.0,
     ),
 }
 

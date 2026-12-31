@@ -103,6 +103,7 @@ class VideoContext:
         self.scene_id = scene_id
         self.theme = theme
         self.size = (int(size[0]), int(size[1]))
+        self._raw_window_size = (int(size[0]), int(size[1]))
         self.canvas_size = (int(canvas_size[0]), int(canvas_size[1]))
         self.fps = max(10, int(fps))
         self.preset = preset.name if isinstance(preset, VisualPreset) else str(preset)
@@ -307,13 +308,31 @@ class VideoContext:
         return img
 
     def _ui_bytes_for_window(self, img: Any) -> bytes:
-        """Returns tightly packed RGBA bytes at logical `self.size` for raw export / hashing."""
-        if img.width() == self.size[0] and img.height() == self.size[1]:
+        """Returns tightly packed RGBA bytes matching the locked raw window dimensions."""
+        target_w, target_h = self._raw_window_size
+        if img.width() == target_w and img.height() == target_h:
             return qt_compat.qimage_to_rgba_bytes(img)
         smooth = qt_compat.qt_enum(qt_compat.QtCore.Qt, "TransformationMode", "SmoothTransformation")
-        ignore_ar = qt_compat.qt_enum(qt_compat.QtCore.Qt, "AspectRatioMode", "IgnoreAspectRatio")
-        scaled = img.scaled(self.size[0], self.size[1], ignore_ar, smooth)
-        return qt_compat.qimage_to_rgba_bytes(scaled)
+        if self.size == self._raw_window_size:
+            ignore_ar = qt_compat.qt_enum(qt_compat.QtCore.Qt, "AspectRatioMode", "IgnoreAspectRatio")
+            scaled = img.scaled(target_w, target_h, ignore_ar, smooth)
+            return qt_compat.qimage_to_rgba_bytes(scaled)
+        # Mid-scene dialog mounted at a different size: letterbox cleanly onto the locked raw frame
+        QtCore = qt_compat.QtCore
+        QtGui = qt_compat.QtGui
+        keep_ar = qt_compat.qt_enum(QtCore.Qt, "AspectRatioMode", "KeepAspectRatio")
+        fmt_rgba = qt_compat.qt_enum(QtGui.QImage, "Format", "Format_RGBA8888")
+        fitted = img.scaled(target_w, target_h, keep_ar, smooth)
+        canvas = QtGui.QImage(target_w, target_h, fmt_rgba)
+        canvas.fill(QtGui.QColor(0, 0, 0, 0))
+        painter = QtGui.QPainter(canvas)
+        try:
+            ox = (target_w - fitted.width()) // 2
+            oy = (target_h - fitted.height()) // 2
+            painter.drawImage(ox, oy, fitted)
+        finally:
+            painter.end()
+        return qt_compat.qimage_to_rgba_bytes(canvas)
 
     def _build_frame_state(self) -> FrameState:
         blurs = [
@@ -792,12 +811,15 @@ class VideoContext:
         move: bool = True,
         move_ms: int | None = None,
         cps: float | None = None,
+        max_duration_ms: float | None = None,
         clear: bool = False,
         hold_after_ms: int | None = None,
     ) -> None:
         """
         Focuses `target` and types `text` character-by-character with natural deterministic cadence.
         Works seamlessly with zero-mutation redaction (including `progressive=True` placeholders).
+        Long strings automatically respect `max_duration_ms` (or `pacing.max_typing_duration_ms`
+        when `cps` is omitted) so multi-sentence prompts never drag unnecessarily.
         """
         widget = self._resolve_widget(target)
         if move:
@@ -812,6 +834,14 @@ class VideoContext:
             self._grab_ui()
 
         eff_cps = self.pacing.typing_cps if cps is None else float(cps)
+        cap_ms = (
+            float(max_duration_ms)
+            if max_duration_ms is not None
+            else (self.pacing.max_typing_duration_ms if cps is None else None)
+        )
+        if cap_ms is not None and cap_ms > 0.0 and len(text) > 0:
+            min_cps = len(text) / (cap_ms / 1000.0)
+            eff_cps = max(eff_cps, min_cps)
         eff_hold = (
             self.pacing.scaled_ms(self.pacing.click_hold_ms)
             if hold_after_ms is None
@@ -819,14 +849,22 @@ class VideoContext:
         )
         start_ms = self._time_ms
         delays = typing_delays_ms(text, cps=eff_cps, seed=self.seed)
-        for ch, delay_ms in zip(text, delays, strict=True):
+        pending_ms = 0.0
+        for idx, (ch, delay_ms) in enumerate(zip(text, delays, strict=True)):
             qt_compat.QtTest.QTest.keyClicks(widget, ch)
             self.app.processEvents()
-            self._grab_ui()
+            is_last = idx == len(text) - 1
             if self._ff_session is not None:
+                self._grab_ui()
                 self._sample_for_fast_forward()
             else:
-                self.hold(delay_ms)
+                pending_ms += float(delay_ms)
+                if pending_ms >= self._dt_ms * 0.999 or is_last:
+                    self._grab_ui()
+                    emit_frames = max(1, int(pending_ms // self._dt_ms)) if pending_ms >= self._dt_ms else 1
+                    pending_ms = max(0.0, pending_ms - emit_frames * self._dt_ms)
+                    for _ in range(emit_frames):
+                        self._emit_frame()
 
         if eff_hold > 0 and self._ff_session is None:
             self.hold(eff_hold)
@@ -1022,18 +1060,44 @@ class VideoContext:
                 rect=self._widget_rect(widget),
             )
 
+    def _resolve_caption_position(self, position: str, target_rect: RectF | None = None) -> str:
+        """
+        Resolves `'auto'` caption placement so floating pills avoid obscuring bottom-anchored
+        focused widgets (e.g. bottom docks, terminals, prompt bars).
+        """
+        pos = str(position or "bottom").strip().lower()
+        if pos in ("top", "bottom"):
+            return pos
+        rect = target_rect
+        if rect is None and self._spotlight_widgets:
+            valid = [self._widget_rect(w) for w in self._spotlight_widgets if qt_compat.is_qobject_valid(w)]
+            if valid:
+                min_x = min(r.x for r in valid)
+                min_y = min(r.y for r in valid)
+                max_x = max(r.x + r.w for r in valid)
+                max_y = max(r.y + r.h for r in valid)
+                rect = RectF(min_x, min_y, max_x - min_x, max_y - min_y)
+        if rect is not None and self.size[1] > 0:
+            win_h = float(self.size[1])
+            bottom_edge = rect.y + rect.h
+            # Bottom-anchored widget (not a tall full-height sidebar/chat pane)
+            if bottom_edge >= win_h * 0.72 and rect.y >= win_h * 0.30:
+                return "top"
+        return "bottom"
+
     @contextmanager
     def caption(
         self,
         text: str,
         *,
-        position: str = "bottom",
+        position: str = "auto",
         transition_ms: int | None = None,
     ) -> Generator[None, None, None]:
         """Displays a floating caption pill with smooth fade/slide for the duration of the block."""
+        resolved_pos = self._resolve_caption_position(position)
         prev = CaptionState(self._caption.text, self._caption.position, self._caption.alpha)
         self._caption.text = str(text)
-        self._caption.position = position
+        self._caption.position = resolved_pos
         eff_ms = self.pacing.scaled_ms(self.pacing.effect_fade_ms) if transition_ms is None else int(transition_ms)
         start_ms = self._time_ms
 
@@ -1047,7 +1111,7 @@ class VideoContext:
                 "caption",
                 start_ms=start_ms,
                 end_ms=self._time_ms,
-                data={"text": str(text), "position": position},
+                data={"text": str(text), "position": resolved_pos},
             )
 
     @contextmanager
@@ -1060,12 +1124,13 @@ class VideoContext:
         highlight: bool = True,
         highlight_color: str | None = None,
         caption: str | None = None,
+        caption_position: str = "auto",
         transition_ms: int | None = None,
     ) -> Generator[None, None, None]:
         """
         Spotlight focus on a protagonist widget: smoothly zooms camera, dims the rest of the window
-        with a rounded cutout, optionally adds a pulsing highlight glow and caption, and smoothly
-        restores everything on exit.
+        with a rounded cutout, optionally adds a pulsing highlight glow and smart-placed caption,
+        and smoothly restores everything on exit.
         """
         widget = self._resolve_widget(target)
         if self._primary_widget is not None and self._ff_session is None:
@@ -1089,9 +1154,10 @@ class VideoContext:
             self._highlights[hl_id] = hl_entry
 
         self._spotlight_widgets = [widget]
+        resolved_cap_pos = self._resolve_caption_position(caption_position, rect)
         if caption is not None:
             self._caption.text = str(caption)
-            self._caption.position = "bottom"
+            self._caption.position = resolved_cap_pos
 
         target_zoom = max(1.0, float(zoom))
         target_dim = max(0.0, min(0.85, float(dim)))
@@ -1140,7 +1206,12 @@ class VideoContext:
                 end_ms=self._time_ms,
                 target=self._widget_label(widget),
                 rect=rect,
-                data={"zoom": target_zoom, "dim": target_dim, "caption": caption or ""},
+                data={
+                    "zoom": target_zoom,
+                    "dim": target_dim,
+                    "caption": caption or "",
+                    "caption_position": resolved_cap_pos if caption is not None else "",
+                },
             )
 
     # ------------------------------------------------------------------

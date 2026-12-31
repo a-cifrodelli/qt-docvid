@@ -34,6 +34,11 @@ class DocvidConfig:
     capture_scale: float = 2.0
     ffmpeg_path: str = "ffmpeg"
     export_track: bool = False
+    postprocess: bool = False
+    qc_sheet: bool = False
+    max_typing_s: float | None = 7.0
+    trim_dead_air: bool = False
+    max_freeze_s: float = 3.5
     seed: int = 42
     manifest_name: str = "manifest.json"
 
@@ -134,6 +139,22 @@ def load_config(project_root: Path | None = None) -> DocvidConfig:
 
     if section.get("export_track") is not None:
         cfg.export_track = bool(section["export_track"])
+
+    if section.get("postprocess") is not None:
+        cfg.postprocess = bool(section["postprocess"])
+
+    if section.get("qc_sheet") is not None:
+        cfg.qc_sheet = bool(section["qc_sheet"])
+
+    if section.get("max_typing_s") is not None:
+        val = float(section["max_typing_s"])
+        cfg.max_typing_s = val if val > 0 else None
+
+    if section.get("trim_dead_air") is not None:
+        cfg.trim_dead_air = bool(section["trim_dead_air"])
+
+    if section.get("max_freeze_s") is not None:
+        cfg.max_freeze_s = max(0.5, float(section["max_freeze_s"]))
 
     if section.get("seed") is not None:
         cfg.seed = int(section["seed"])

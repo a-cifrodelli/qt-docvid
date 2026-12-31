@@ -137,10 +137,11 @@ qt-docvid record --scene deploy_flow --preset showcase_dark --theme dark
 | **Mounting & Lookup** | `ctx.mount(win)`, `ctx.find("object_name")`, `ctx.wait(ms)`, `ctx.wait_until(pred, record=True, fast_forward=True)` |
 | **Zero-Mutation Privacy** | `ctx.redact(target, placeholder, progressive=False)`, `ctx.unredact(target)`, `ctx.redact_pattern(regex, repl)`, `ctx.forbid_text([...])` |
 | **Smart Interactions** | `ctx.move_to(target)`, `ctx.click(target)`, `ctx.type_text(target, text)`, `ctx.press_key(target, key, label=..., show_hud=True)` |
-| **Focus & Visual FX** | `with ctx.focus(target, zoom=1.7, dim=0.45, caption=...)`, `with ctx.highlight(target)`, `with ctx.blur(target, radius=12)`, `with ctx.caption(text)` |
+| **Focus & Visual FX** | `with ctx.focus(target, zoom=1.7, dim=0.45, caption=..., caption_position="auto")`, `with ctx.highlight(target)`, `with ctx.blur(target, radius=12)`, `with ctx.caption(text, position="auto")` |
 | **Camera & Slates** | `ctx.zoom_to(target, scale=1.8)`, `ctx.zoom_reset()`, `ctx.title_card(...)`, `ctx.outro_card(...)`, `ctx.hold(ms)`, `ctx.record_for(ms)` |
 | **Time Compression** | `with ctx.fast_forward(target_duration_ms=2000, skip_idle=True, badge="Running")` |
-| **Style & Rhythm** | `register_preset(VisualPreset(...))`, `register_pacing(PacingProfile(...))`, `ctx.set_pacing("snappy")` |
+| **Style & Rhythm** | `register_preset(VisualPreset(...))`, `register_pacing(PacingProfile(...))`, `ctx.set_pacing("snappy")`, `ctx.type_text(..., max_duration_ms=6000)` |
+| **Post-Process & QC** | `qt-docvid polish clip.mp4 --max-typing-s 6 --trim-dead-air --qc-sheet`, `qt-docvid record --polish --audit --qc-sheet`, `audit_recording()`, `polish_video()`, `generate_qc_sheet()` |
 
 See the full **[User & Director Guide](docs/GUIDE.md)** for recipes, custom presets, CI workflows, and external compositor interop.
 
@@ -184,11 +185,13 @@ qt-docvid/
 │   ├── redaction.py                   # Zero-mutation paint-time masking & leak guardrail
 │   ├── compositor.py                  # Pure-Qt 60fps QPainter + QTextDocument compositor
 │   ├── encoder.py                     # Direct FFmpeg stdin pipe encoder, GIF & xfade stitcher
+│   ├── postprocess.py                 # Quality audit, timing polish, dead-air trim & QC sheets
 │   ├── context.py                     # VideoContext director API
 │   ├── runner.py                      # VideoRunner, manifest & GALLERY.md writer
-│   └── cli.py                         # `qt-docvid` CLI (list, record, check)
+│   └── cli.py                         # `qt-docvid` CLI (list, record, check, polish)
 └── tests/
     ├── test_easing_distill.py
+    ├── test_postprocess.py
     ├── test_redaction.py
     ├── test_compositor.py
     └── test_runner_cli.py

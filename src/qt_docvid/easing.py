@@ -204,6 +204,7 @@ def typing_delays_ms(
     base_ms = 1000.0 / max(1.0, float(cps))
     rng = random.Random(seed ^ (len(text) * 2654435761))
     delays: list[int] = []
+    min_delay = max(1, int(round(min(18.0, base_ms * 0.55))))
     for idx, ch in enumerate(text):
         jitter = rng.uniform(0.72, 1.28)
         delay = base_ms * jitter
@@ -213,5 +214,5 @@ def typing_delays_ms(
             delay *= 1.32
         elif idx > 0 and text[idx - 1] == ch:
             delay *= 0.82
-        delays.append(max(18, int(round(delay))))
+        delays.append(max(min_delay, int(round(delay))))
     return delays

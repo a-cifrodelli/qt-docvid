@@ -8,6 +8,15 @@ from qt_docvid.context import VideoContext
 from qt_docvid.distill import DistillResult, FrameBuffer, distill_samples
 from qt_docvid.encoder import EncoderError
 from qt_docvid.pacing import PACING_PROFILES, PacingProfile, register_pacing
+from qt_docvid.postprocess import (
+    AuditIssue,
+    PolishOptions,
+    PolishResult,
+    PostProcessReport,
+    audit_recording,
+    generate_qc_sheet,
+    polish_video,
+)
 from qt_docvid.redaction import RedactionError, VisualRedactionEngine
 from qt_docvid.registry import (
     DEFAULT_REGISTRY,
@@ -21,6 +30,7 @@ from qt_docvid.registry import (
 from qt_docvid.runner import RunSummary, VideoRecord, VideoRunner
 
 __all__ = [
+    "AuditIssue",
     "DEFAULT_REGISTRY",
     "DistillResult",
     "DocvidConfig",
@@ -29,6 +39,9 @@ __all__ = [
     "PACING_PROFILES",
     "PRESETS",
     "PacingProfile",
+    "PolishOptions",
+    "PolishResult",
+    "PostProcessReport",
     "QtCompositor",
     "RedactionError",
     "RunSummary",
@@ -40,8 +53,11 @@ __all__ = [
     "VideoRunner",
     "VisualPreset",
     "VisualRedactionEngine",
+    "audit_recording",
     "distill_samples",
+    "generate_qc_sheet",
     "load_config",
+    "polish_video",
     "qt_compat",
     "register_pacing",
     "register_preset",
@@ -50,4 +66,4 @@ __all__ = [
     "theme_applier",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

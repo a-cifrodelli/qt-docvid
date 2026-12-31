@@ -7,6 +7,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from qt_docvid.config import load_config, parse_formats
+from qt_docvid.postprocess import (
+    PolishOptions,
+    audit_recording,
+    generate_qc_sheet,
+    polish_video,
+)
 from qt_docvid.registry import DEFAULT_REGISTRY, load_scene_sources
 from qt_docvid.runner import VideoRunner
 
@@ -62,6 +68,23 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Also export timeline.json and raw sanitized window clip for external compositors.",
     )
+    p_rec.add_argument(
+        "--polish",
+        action="store_true",
+        default=None,
+        help="Run automatic post-processing polish pass (compress slow typing, trim dead-air if configured).",
+    )
+    p_rec.add_argument(
+        "--audit",
+        action="store_true",
+        help="Run post-record visual & timing quality audit and print warnings.",
+    )
+    p_rec.add_argument(
+        "--qc-sheet",
+        action="store_true",
+        default=None,
+        help="Automatically generate a labeled beat keyframe contact sheet (*_qc_sheet.png).",
+    )
     p_rec.add_argument("--gallery", action="store_true", help="Also generate GALLERY.md.")
 
     # check
@@ -70,6 +93,38 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Dry-run scenes to verify widgets, redaction, and forbid_text guardrails without video encoding.",
     )
     _add_common_flags(p_chk)
+
+    # polish
+    p_pol = sub.add_parser(
+        "polish",
+        help="Audit, post-process, and generate QC sheets for an existing showcase MP4 without re-recording.",
+    )
+    p_pol.add_argument("video", type=Path, help="Path to an existing rendered MP4 clip.")
+    p_pol.add_argument("--timeline", type=Path, default=None, help="Optional companion *_timeline.json path.")
+    p_pol.add_argument("-o", "--output", type=Path, default=None, help="Output MP4 path (defaults to in-place).")
+    p_pol.add_argument(
+        "--max-typing-s",
+        type=float,
+        default=7.0,
+        help="Compress any type_text segment longer than N seconds (0 to disable; default: 7.0).",
+    )
+    p_pol.add_argument(
+        "--trim-dead-air",
+        action="store_true",
+        help="Trim accidental multi-second static freezes detected outside intro/outro slates.",
+    )
+    p_pol.add_argument(
+        "--max-freeze-s",
+        type=float,
+        default=3.5,
+        help="Minimum static freeze duration (s) flagged or trimmed as dead air (default: 3.5).",
+    )
+    p_pol.add_argument("--fade-in-ms", type=int, default=0, help="Optional fade-in duration in ms.")
+    p_pol.add_argument("--fade-out-ms", type=int, default=0, help="Optional fade-out duration in ms.")
+    p_pol.add_argument("--format", dest="formats", default="mp4", help="Comma-separated formats: mp4,webm,gif.")
+    p_pol.add_argument("--qc-sheet", action="store_true", help="Generate labeled keyframe QC contact sheet PNG.")
+    p_pol.add_argument("--audit-only", action="store_true", help="Only run quality audit (and optional QC sheet).")
+    p_pol.add_argument("--audit-json", type=Path, default=None, help="Write structured audit report JSON here.")
 
     return parser
 
@@ -91,6 +146,60 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     root = args.root.resolve()
     cfg = load_config(root)
+
+    if args.command == "polish":
+        vpath = args.video.resolve()
+        tpath = args.timeline.resolve() if args.timeline else None
+        max_typing = float(args.max_typing_s) if args.max_typing_s and args.max_typing_s > 0 else None
+
+        if args.audit_only:
+            rep = audit_recording(
+                vpath,
+                timeline_path=tpath,
+                max_typing_s=max_typing or 9.0,
+                max_freeze_s=float(args.max_freeze_s),
+                ffmpeg_path=cfg.ffmpeg_path,
+            )
+            print(rep.format_summary())
+            if args.audit_json is not None:
+                rep.write_json(args.audit_json.resolve())
+            if args.qc_sheet:
+                qc_path = generate_qc_sheet(
+                    vpath,
+                    timeline_path=tpath,
+                    ffmpeg_path=cfg.ffmpeg_path,
+                )
+                print(f"[QC SHEET] {qc_path}")
+            return 0
+
+        opts = PolishOptions(
+            max_typing_s=max_typing,
+            trim_dead_air=bool(args.trim_dead_air),
+            max_freeze_s=float(args.max_freeze_s),
+            fade_in_ms=int(args.fade_in_ms),
+            fade_out_ms=int(args.fade_out_ms),
+            qc_sheet=bool(args.qc_sheet),
+            formats=parse_formats(args.formats, ["mp4"]),
+            ffmpeg_path=cfg.ffmpeg_path,
+        )
+        res = polish_video(
+            vpath,
+            output_path=args.output.resolve() if args.output else None,
+            timeline_path=tpath,
+            options=opts,
+        )
+        print(res.audit_report.format_summary())
+        if args.audit_json is not None:
+            res.audit_report.write_json(args.audit_json.resolve())
+        outputs = ", ".join(res.output_paths.values())
+        print(
+            f"[POLISHED] {res.original_duration_s:.2f}s -> {res.polished_duration_s:.2f}s "
+            f"({len(res.applied_transforms)} transform(s)) -> {outputs}"
+        )
+        if res.qc_sheet_path:
+            print(f"[QC SHEET] {res.qc_sheet_path}")
+        return 0
+
     if args.scenes:
         cfg.scenes = list(args.scenes)
 
@@ -149,6 +258,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         pacing_override=getattr(args, "pacing", None),
         formats_override=formats_override,
         export_track_override=getattr(args, "export_track", None),
+        postprocess_override=getattr(args, "polish", None),
+        qc_sheet_override=getattr(args, "qc_sheet", None),
+        audit_override=bool(getattr(args, "audit", False)),
         include_live=bool(args.include_live),
         only_live=bool(args.only_live),
         check_only=is_check,
@@ -162,6 +274,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"({rec.width}x{rec.height}@{rec.fps}fps, {rec.duration_s:.2f}s, "
             f"{rec.render_time_ms:.0f}ms) -> {outputs}"
         )
+        if rec.qc_sheet_path:
+            print(f"           QC sheet -> {rec.qc_sheet_path}")
+        for warn in rec.audit_warnings:
+            print(f"           AUDIT    -> {warn}")
 
     for err in summary.errors:
         print(
