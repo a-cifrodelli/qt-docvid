@@ -498,7 +498,14 @@ class VisualRedactionEngine:
                 model = w.model()
                 if model is not None:
                     root_idx = w.rootIndex() if hasattr(w, "rootIndex") else QtCore.QModelIndex()
-                    self._check_model_cells(model, root_idx, display_role, label, depth=0)
+                    fs_model_cls = getattr(qt_compat.QtGui, "QFileSystemModel", None) or getattr(
+                        QtWidgets, "QFileSystemModel", None
+                    )
+                    if fs_model_cls is not None and isinstance(model, fs_model_cls) and not root_idx.isValid():
+                        continue
+                    self._check_model_cells(
+                        model, root_idx, display_role, label, view=w, depth=0
+                    )
 
     def _check_model_cells(
         self,
@@ -507,6 +514,7 @@ class VisualRedactionEngine:
         display_role: Any,
         source_prefix: str,
         *,
+        view: Any | None = None,
         depth: int,
         max_rows: int = 250,
         max_cols: int = 30,
@@ -515,8 +523,10 @@ class VisualRedactionEngine:
         if depth > max_depth:
             return
         QtCore = qt_compat.QtCore
+        QtWidgets = qt_compat.QtWidgets
         is_list_model = isinstance(model, QtCore.QAbstractListModel)
         is_flat_model = is_list_model or isinstance(model, QtCore.QAbstractTableModel)
+        is_tree_view = view is not None and isinstance(view, QtWidgets.QTreeView)
         rows = min(int(model.rowCount(parent)), max_rows)
         cols = 1 if is_list_model else min(int(model.columnCount(parent)), max_cols)
         for r in range(rows):
@@ -528,10 +538,15 @@ class VisualRedactionEngine:
                 if val is not None:
                     eff = self.transform_display_text(str(val))
                     self._assert_clean(eff, source=f"{source_prefix}[row={r},col={c}]")
-                if c == 0 and not is_flat_model and int(model.rowCount(idx)) > 0:
-                    self._check_model_cells(
-                        model, idx, display_role, source_prefix, depth=depth + 1
-                    )
+                if c == 0 and not is_flat_model:
+                    # Only descend into expanded tree nodes (collapsed children are not rendered
+                    # and calling rowCount on collapsed QFileSystemModel nodes triggers OS disk scans).
+                    if is_tree_view and not view.isExpanded(idx):
+                        continue
+                    if int(model.rowCount(idx)) > 0:
+                        self._check_model_cells(
+                            model, idx, display_role, source_prefix, view=view, depth=depth + 1
+                        )
 
     def _assert_clean(self, effective_text: str, *, source: str) -> None:
         for idx, rule in enumerate(self._forbidden):
